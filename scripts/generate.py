@@ -29,6 +29,23 @@ MAX_ITEMS = 12
 AI_MAX_ATTEMPTS = 3
 AI_RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 
+FDE_READING_RULES = (
+    ("评测与可靠性", ("评测", "评估", "准确率", "可靠性", "验证", "幻觉"),
+     "用真实失败案例做回归测试，记录失败类型、验收阈值和需要人工复核的条件。"),
+    ("权限与治理", ("治理", "权限", "合规", "审计", "安全"),
+     "列出模型可以读取的数据和执行的动作，验证越权请求会被拒绝并留下审计记录。"),
+    ("运行与交付", ("上线", "生产", "部署", "运维", "可观测", "infra", "监控", "推倒重来"),
+     "选一条可回滚的业务流程做试点，记录成功率、延迟和故障时的人工接手方式。"),
+    ("成本与容量", ("成本", "价格", "算力", "计费", "降价", "涨价", "预算"),
+     "按一条成功完成的业务任务核算模型、重试和人工复核的总成本。"),
+    ("用户与采用", ("用户", "采用", "需求", "用户意图", "产品"),
+     "找一线用户复盘最近一次任务，用同一批任务对比当前流程和 AI 流程的完成时间。"),
+    ("数据与检索", ("数据", "知识库", "检索", "rag", "向量", "知识工程"),
+     "抽样核对来源、权限和更新频率，从检索到答案逐段验证错误出现在哪里。"),
+    ("工作流与工具", ("智能体", "agent", "工作流", "工具调用", "自动化"),
+     "固定任务输入并记录工具调用结果，验证部分步骤超时后能否重试或安全交给人工。"),
+)
+
 
 def fetch_rss(url):
     try:
@@ -111,13 +128,39 @@ def ai_summarize(news):
     return None
 
 
+def rule_based_insights(news):
+    lines = ["## FDE 阅读要点", ""]
+    covered = []
+    for title, _ in news:
+        title_text = title.casefold()
+        for topic, keywords, check in FDE_READING_RULES:
+            if topic in covered or not any(word in title_text for word in keywords):
+                continue
+            lines += [f"- **{topic}** · {title.strip()}", f"  - 落地验证做法：{check}"]
+            covered.append(topic)
+            break
+        if len(covered) == 4:
+            break
+    if not covered:
+        lines.append("- 从新闻中选一项值得试的做法。先记录现有流程的耗时和失败率，再用同一批任务验证改进。")
+    focus = "、".join(covered[:2])
+    lines += ["", "## 💭 今日思考", ""]
+    if focus:
+        lines.append(f"今天优先验证**{focus}**。先选一条真实业务任务，记录当前基线，再给试点设通过条件和停止条件。")
+    else:
+        lines.append("如果标题的信息不足以确定试点方向，先读原文核实适用场景和限制，再决定是否投入。")
+    return lines
+
+
 def build_markdown(news, ai_content):
     date = datetime.date.today().isoformat()
     lines = [f"# AI 应用日报 — {date}", ""]
     if ai_content:
         lines += [ai_content, "", "---", "", "## 📰 今日新闻原文链接", ""]
     else:
-        lines += ["> 本期仅收录自动抓取的新闻链接。AI 点评暂不可用。", "", "## 📰 今日新闻原文链接", ""]
+        lines += ["> AI 点评暂不可用。本期 FDE 阅读要点根据公开新闻标题按规则生成。", ""]
+        lines += rule_based_insights(news)
+        lines += ["", "---", "", "## 📰 今日新闻原文链接", ""]
     for title, link in news:
         lines.append(f"- [{title}]({link})" if link else f"- {title}")
     lines += ["", "---", "*自动生成 · 一个未来 FDE 的 AI 应用日报*"]
@@ -132,7 +175,7 @@ def main():
     print(f"抓到 {len(news)} 条 AI 相关新闻")
     ai_content = ai_summarize(news)
     if not ai_content:
-        print("::warning title=日报已降级::AI 点评暂不可用，本期仅发布新闻链接。")
+        print("::warning title=日报已降级::AI 点评暂不可用，本期采用规则生成 FDE 阅读要点。")
     md = build_markdown(news, ai_content)
     date = datetime.date.today().isoformat()
     out = NOTES_DIR / f"{date}.md"
