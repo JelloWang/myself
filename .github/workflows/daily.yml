@@ -1,38 +1,96 @@
-name: daily-ai-notes
+name: daily-ai-notes diagnosis
 
 on:
-  schedule:
-    - cron: '0 0 * * *'
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
-  generate:
+  inspect:
     runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.11'
-
-      - name: Run generator
+      - name: Check existing model route
         env:
           OPENAI_API_KEY: ${{ secrets.API_KEY }}
           OPENAI_BASE_URL: ${{ secrets.BASE_URL }}
           OPENAI_MODEL: ${{ secrets.MODEL }}
-        run: python scripts/generate.py
-
-      - name: Commit and push
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "actions@users.noreply.github.com"
-          git add -- notes/
-          if git diff --cached --quiet; then
-            echo "No changes today"
-          else
-            git commit -m "daily note: $(date -u +%F)"
-            git push
-          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          key = os.environ["OPENAI_API_KEY"].strip()
+          base = os.environ["OPENAI_BASE_URL"].strip().rstrip("/")
+          model = os.environ["OPENAI_MODEL"].strip()
+          url = urllib.parse.urlsplit(base)
+          if not (key and model and url.scheme == "https" and url.hostname and not (url.username or url.query or url.fragment)):
+              raise SystemExit("configuration_missing_or_invalid")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect())
+
+          def error_category(body):
+              text = body.decode("utf-8", errors="replace").lower()
+              patterns = {
+                  "model_unavailable": ("model_not_found", "model does not exist", "no available channel", "no_available_channel", "无可用渠道", "no channel", "model_not_supported"),
+                  "quota_or_balance": ("insufficient_quota", "insufficient balance", "余额不足", "quota exceeded", "account_deactivated"),
+                  "authorization": ("invalid_api_key", "authentication_error", "invalid token", "unauthorized", "无效的令牌"),
+                  "upstream_timeout": ("upstream timeout", "timeout", "timed out", "超时"),
+                  "upstream_error": ("upstream_error", "upstream server", "上游"),
+                  "invalid_args": ("invalid_request_error", "unsupported parameter", "invalid parameter"),
+              }
+              for category, terms in patterns.items():
+                  if any(term in text for term in terms):
+                      return category
+              return "unclassified"
+
+          def request(path, payload=None):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              try:
+                  req = urllib.request.Request(
+                      f"{base}{path}", data=data,
+                      headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                  )
+                  with opener.open(req, timeout=25) as response:
+                      return response.status, "none", json.loads(response.read(1024 * 1024))
+              except urllib.error.HTTPError as error:
+                  with error:
+                      return error.code, error_category(error.read(16384)), None
+              except (urllib.error.URLError, TimeoutError):
+                  return 0, "network_or_timeout", None
+              except (ValueError, TypeError):
+                  return 0, "invalid_response", None
+
+          status, category, data = request("/models")
+          listed = {item.get("id") for item in data.get("data", []) if isinstance(item, dict)} if isinstance(data, dict) else None
+          print(f"model_list_status={status} category={category} configured_model_listed={model in listed if listed is not None else 'unknown'}", flush=True)
+
+          def probe(label, candidate):
+              status, category, data = request("/chat/completions", {
+                  "model": candidate,
+                  "messages": [{"role": "user", "content": "Reply with the single word OK."}],
+                  "temperature": 0.7,
+              })
+              try:
+                  content_ok = bool(data["choices"][0]["message"]["content"].strip())
+              except (KeyError, IndexError, AttributeError, TypeError):
+                  content_ok = False
+              print(f"probe={label} status={status} category={category} text_returned={content_ok}", flush=True)
+              return content_ok
+
+          if not probe("configured", model) and listed:
+              tested = 0
+              for candidate in ("gpt-4o-mini", "deepseek-chat", "glm-5.3-flash", "qwen3.5-flash", "gpt-5-mini", "qwen-plus", "gemini-2.5-flash"):
+                  if candidate == model or candidate not in listed:
+                      continue
+                  tested += 1
+                  if probe(candidate, candidate) or tested == 3:
+                      break
+          PY
