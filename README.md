@@ -1,23 +1,24 @@
 # daily-ai-notes
 
-每天一篇 AI 应用实战笔记，由 GitHub Actions 每天早上自动生成并提交。
-方向：AI 应用开发 × 目标 FDE（Forward Deployed Engineer）。
+自动生成 AI 新闻日报，并从 FDE（Forward Deployed Engineer）视角点评应用落地。
 
 ## 怎么运作
 
-- 每天 UTC 0:00（北京时间 8:00），GitHub Actions 运行 `scripts/generate.py`
-- 从 `templates/template.md` 生成一篇当天的笔记，写到 `notes/YYYY-MM-DD.md`
-- 主题按周轮换（见 `generate.py` 里的 TOPICS）
-- 提交后你可以在仓库里看到每天新增的文章，绿色贡献格子也会持续变绿
+- GitHub Actions 每天按 UTC 00:00（北京时间 08:00）调度。实际启动时间可能延后。
+- 生成脚本从 RSS 抓取 AI 新闻，写入 `notes/YYYY-MM-DD.md`。日期取运行时的 UTC 日期。
+- AI 接口遇到临时错误时，脚本最多调用三次。点评仍不可用时，日报保留新闻链接，并在运行记录中标记降级。
+- 抓不到任何 AI 新闻时，运行失败且不生成日报。
 
 ## 手动测试
 
-在仓库的 Actions 页面点 **Run workflow** 立即跑一次。
+在仓库的 **Actions → daily-ai-notes** 页面点 **Run workflow**。运行会重新生成该 UTC 日期的日报，并提交内容变更。
 
-## 想升级成 AI 每天写全新内容？
+## AI 点评配置
 
-默认是模板生成（稳定、免费、无需 key）。想接入 AI：
+在仓库的 **Settings → Secrets and variables → Actions** 设置以下 Secrets。
 
-1. 仓库 Settings → Secrets → 新建 `OPENAI_API_KEY`
-2. `scripts/generate.py` 里把 `USE_AI = False` 改成 `True`
-3. 在 AI 分支接上你的模型调用
+| 名称 | 用途 |
+|---|---|
+| `API_KEY` | 模型接口密钥 |
+| `BASE_URL` | OpenAI 兼容接口的基础 URL，通常以 `/v1` 结尾 |
+| `MODEL` | 接口支持的模型 ID |
