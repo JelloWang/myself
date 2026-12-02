@@ -4,6 +4,8 @@
 import datetime
 import json
 import os
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from xml.etree import ElementTree
@@ -24,6 +26,8 @@ AI_KEYWORDS = [
 ]
 
 MAX_ITEMS = 12
+AI_MAX_ATTEMPTS = 3
+AI_RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 
 
 def fetch_rss(url):
@@ -84,17 +88,27 @@ def ai_summarize(news):
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.7,
     }).encode("utf-8")
-    try:
-        req = urllib.request.Request(
-            f"{base_url}/chat/completions", data=payload,
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            result = json.loads(resp.read())
-        return result["choices"][0]["message"]["content"].strip()
-    except Exception as e:
-        print(f"[warn] AI 调用失败，降级为纯摘要: {e}")
-        return None
+    for attempt in range(1, AI_MAX_ATTEMPTS + 1):
+        try:
+            req = urllib.request.Request(
+                f"{base_url}/chat/completions", data=payload,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                result = json.loads(resp.read())
+            return result["choices"][0]["message"]["content"].strip() or None
+        except urllib.error.HTTPError as error:
+            print(f"[warn] AI 调用失败（第 {attempt} 次）：HTTP {error.code}")
+            if error.code not in AI_RETRYABLE_STATUS:
+                return None
+        except (urllib.error.URLError, TimeoutError):
+            print(f"[warn] AI 调用失败（第 {attempt} 次）：连接失败或超时")
+        except (ValueError, KeyError, IndexError, AttributeError, TypeError):
+            print("[warn] AI 调用失败：响应格式无效")
+            return None
+        if attempt < AI_MAX_ATTEMPTS:
+            time.sleep(2 ** attempt)
+    return None
 
 
 def build_markdown(news, ai_content):
@@ -103,7 +117,7 @@ def build_markdown(news, ai_content):
     if ai_content:
         lines += [ai_content, "", "---", "", "## 📰 今日新闻原文链接", ""]
     else:
-        lines += ["> 今日国内 AI 领域值得关注的新闻（自动抓取）", ""]
+        lines += ["> 本期仅收录自动抓取的新闻链接。AI 点评暂不可用。", "", "## 📰 今日新闻原文链接", ""]
     for title, link in news:
         lines.append(f"- [{title}]({link})" if link else f"- {title}")
     lines += ["", "---", "*自动生成 · 一个未来 FDE 的 AI 应用日报*"]
@@ -114,10 +128,11 @@ def main():
     NOTES_DIR.mkdir(parents=True, exist_ok=True)
     news = collect_news()
     if not news:
-        print("[error] 今天没抓到 AI 相关新闻，跳过")
-        return
+        raise SystemExit("今天没抓到 AI 相关新闻，无法生成日报")
     print(f"抓到 {len(news)} 条 AI 相关新闻")
     ai_content = ai_summarize(news)
+    if not ai_content:
+        print("::warning title=日报已降级::AI 点评暂不可用，本期仅发布新闻链接。")
     md = build_markdown(news, ai_content)
     date = datetime.date.today().isoformat()
     out = NOTES_DIR / f"{date}.md"
