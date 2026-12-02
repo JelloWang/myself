@@ -1,17 +1,20 @@
-name: daily-ai-notes endpoint diagnosis
+name: daily-ai-notes diagnosis
+
 on:
   workflow_dispatch:
-permissions:
-  models: read
+
+permissions: {}
+
 jobs:
-  check:
+  inspect:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
-      - name: Check endpoint status and response type
+      - name: Check existing model route
         env:
-          MODELS_TOKEN: ${{ github.token }}
-          EXISTING_BASE: ${{ secrets.BASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.BASE_URL }}
+          OPENAI_MODEL: ${{ secrets.MODEL }}
         run: |
           python3 - <<'PY'
           import json
@@ -20,55 +23,74 @@ jobs:
           import urllib.parse
           import urllib.request
 
+          key = os.environ["OPENAI_API_KEY"].strip()
+          base = os.environ["OPENAI_BASE_URL"].strip().rstrip("/")
+          model = os.environ["OPENAI_MODEL"].strip()
+          url = urllib.parse.urlsplit(base)
+          if not (key and model and url.scheme == "https" and url.hostname and not (url.username or url.query or url.fragment)):
+              raise SystemExit("configuration_missing_or_invalid")
+
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, *args, **kwargs):
                   return None
 
-          def inspect(label, url, key="", data=None):
-              headers = {"Accept": "application/json", "Content-Type": "application/json"}
-              if key:
-                  headers["Authorization"] = "Bearer " + key
-              req = urllib.request.Request(url, data=json.dumps(data).encode() if data is not None else None, headers=headers)
-              try:
-                  response = urllib.request.build_opener(NoRedirect()).open(req, timeout=18)
-              except urllib.error.HTTPError as error:
-                  response = error
-              except (urllib.error.URLError, TimeoutError):
-                  print(f"endpoint={label} transport_unavailable=true", flush=True)
-                  return
-              with response:
-                  status = response.code
-                  raw = response.read(512 * 1024)
-                  mime = response.headers.get_content_type()
-                  format_class = {"application/json": "json", "text/html": "html", "text/plain": "plain"}.get(mime, "other")
-                  try:
-                      result = json.loads(raw)
-                  except (ValueError, UnicodeError):
-                      result = None
-                  schema = "none"
-                  if isinstance(result, dict):
-                      if "choices" in result:
-                          schema = "choices"
-                      elif "error" in result:
-                          schema = "error"
-                      elif "data" in result:
-                          schema = "data"
-                      else:
-                          schema = "object"
-                  elif isinstance(result, list):
-                      schema = "list"
-                  print(f"endpoint={label} status={status} format={format_class} json_schema={schema}", flush=True)
+          opener = urllib.request.build_opener(NoRedirect())
 
-          configured_base = os.environ["EXISTING_BASE"].strip().rstrip("/")
-          parsed = urllib.parse.urlsplit(configured_base)
-          host = parsed.hostname or ""
-          location = "personal_gateway" if host in {"wdwds.cn", "ai.wdwds.cn"} else "work_gateway" if host == "ai-api.kkidc.com" else "other"
-          print(f"configured_gateway={location}", flush=True)
-          if parsed.scheme == "https" and host and not (parsed.username or parsed.query or parsed.fragment):
-              inspect("configured_models", configured_base + "/models")
-          inspect("github_catalog", "https://models.github.ai/catalog/models")
-          inspect("github_inference", "https://models.github.ai/inference/chat/completions", os.environ["MODELS_TOKEN"], {
-              "model": "openai/gpt-4.1-mini",
-              "messages": [{"role":"user","content":"Reply with OK."}],
-          })
+          def error_category(body):
+              text = body.decode("utf-8", errors="replace").lower()
+              patterns = {
+                  "model_unavailable": ("model_not_found", "model does not exist", "no available channel", "no_available_channel", "无可用渠道", "no channel", "model_not_supported"),
+                  "quota_or_balance": ("insufficient_quota", "insufficient balance", "余额不足", "quota exceeded", "account_deactivated"),
+                  "authorization": ("invalid_api_key", "authentication_error", "invalid token", "unauthorized", "无效的令牌"),
+                  "upstream_timeout": ("upstream timeout", "timeout", "timed out", "超时"),
+                  "upstream_error": ("upstream_error", "upstream server", "上游"),
+                  "invalid_args": ("invalid_request_error", "unsupported parameter", "invalid parameter"),
+              }
+              for category, terms in patterns.items():
+                  if any(term in text for term in terms):
+                      return category
+              return "unclassified"
+
+          def request(path, payload=None):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              try:
+                  req = urllib.request.Request(
+                      f"{base}{path}", data=data,
+                      headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                  )
+                  with opener.open(req, timeout=25) as response:
+                      return response.status, "none", json.loads(response.read(1024 * 1024))
+              except urllib.error.HTTPError as error:
+                  with error:
+                      return error.code, error_category(error.read(16384)), None
+              except (urllib.error.URLError, TimeoutError):
+                  return 0, "network_or_timeout", None
+              except (ValueError, TypeError):
+                  return 0, "invalid_response", None
+
+          status, category, data = request("/models")
+          listed = {item.get("id") for item in data.get("data", []) if isinstance(item, dict)} if isinstance(data, dict) else None
+          print(f"model_list_status={status} category={category} configured_model_listed={model in listed if listed is not None else 'unknown'}", flush=True)
+
+          def probe(label, candidate):
+              status, category, data = request("/chat/completions", {
+                  "model": candidate,
+                  "messages": [{"role": "user", "content": "Reply with the single word OK."}],
+                  "temperature": 0.7,
+              })
+              try:
+                  content_ok = bool(data["choices"][0]["message"]["content"].strip())
+              except (KeyError, IndexError, AttributeError, TypeError):
+                  content_ok = False
+              print(f"probe={label} status={status} category={category} text_returned={content_ok}", flush=True)
+              return content_ok
+
+          if not probe("configured", model):
+              tested = 0
+              for candidate in ("deepseek-chat", "glm-5.3-flash", "gpt-4o-mini"):
+                  if candidate == model:
+                      continue
+                  tested += 1
+                  if probe(candidate, candidate) or tested == 3:
+                      break
           PY
