@@ -1,0 +1,15 @@
+name: net-test
+on: workflow_dispatch
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "--- DNS ---"
+          getent hosts wdwds.cn || echo "DNS解析失败"
+          echo "--- TCP 443 ---"
+          timeout 15 bash -c 'cat < /dev/null > /dev/tcp/wdwds.cn/443' && echo "TCP443: 通" || echo "TCP443: 超时/被拒"
+          echo "--- HTTPS GET ---"
+          curl -s -o /dev/null -w "code=%{http_code} time=%{time_total}s\n" --max-time 20 https://wdwds.cn/api/status || echo "HTTPS: 失败"
+          echo "--- HTTPS POST /v1 ---"
+          curl -s --max-time 25 -X POST https://wdwds.cn/v1/chat/completions -H "Authorization: Bearer sk-dainotesa8749767cc1209fc498b6b04b47e14ec" -H "Content-Type: application/json" -d '{"model":"glm-5.3-flash","messages":[{"role":"user","content":"hi"}],"max_tokens":50}' | head -c 200
