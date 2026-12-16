@@ -104,6 +104,7 @@ def ai_summarize(news):
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.7,
+        "thinking": {"type": "disabled"},
     }).encode("utf-8")
     for attempt in range(1, AI_MAX_ATTEMPTS + 1):
         try:
@@ -111,7 +112,7 @@ def ai_summarize(news):
                 f"{base_url}/chat/completions", data=payload,
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             )
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=180) as resp:
                 result = json.loads(resp.read())
             return result["choices"][0]["message"]["content"].strip() or None
         except urllib.error.HTTPError as error:
