@@ -1,0 +1,22 @@
+name: py-net-test
+on: workflow_dispatch
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python3 - << 'PYEOF'
+          import urllib.request, urllib.error, json, time, os
+          print("proxy env:", {k:v for k,v in os.environ.items() if 'proxy' in k.lower()})
+          url = "https://wdwds.cn/v1/chat/completions"
+          payload = json.dumps({"model":"glm-5.3-flash","messages":[{"role":"user","content":"hi"}],"max_tokens":50}).encode()
+          req = urllib.request.Request(url, data=payload, headers={"Authorization":"Bearer sk-dainotesa8749767cc1209fc498b6b04b47e14ec","Content-Type":"application/json"})
+          t0=time.time()
+          try:
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  body = r.read()
+                  print(f"OK {time.time()-t0:.1f}s status={r.status}")
+                  print(body[:150])
+          except Exception as e:
+              print(f"FAIL {time.time()-t0:.1f}s: {type(e).__name__}: {e}")
+          PYEOF
